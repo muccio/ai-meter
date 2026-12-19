@@ -33,17 +33,17 @@ struct DaemonDiscoveryTests {
     @Test func testLiveDaemonFetchIfAvailable() async throws {
         // Test against live daemon currently running on developer machine
         let discovery = DaemonDiscoveryService()
-        do {
-            let config = try discovery.discoverDaemon()
-            #expect(config.httpsPort > 0)
-            
-            let monitor = QuotaMonitorService(discoveryService: discovery)
-            let result = try await monitor.fetchQuotas()
-            #expect(!result.planName.isEmpty)
-            #expect(!result.models.isEmpty)
-        } catch {
-            // If running in an environment without active daemon, ignore live test
-            print("Live daemon not running or unavailable: \(error)")
+        guard let config = try? discovery.discoverDaemon() else {
+            print("Live daemon not running or unavailable")
+            return
         }
+
+        #expect(!config.candidateBaseURLs.isEmpty)
+
+        let monitor = QuotaMonitorService(discoveryService: discovery)
+        let result = try await monitor.fetchQuotas()
+        #expect(!result.planName.isEmpty)
+        #expect(!result.models.isEmpty)
+        #expect(!result.quotaGroups.isEmpty)
     }
 }

@@ -20,6 +20,30 @@ struct QuotaParsingTests {
         #expect(config.pid == 26463)
         #expect(config.httpsPort == 49658)
         #expect(config.csrfToken == "7b7a1e3b-c156-4803-9543-7cf88edcb030")
+        #expect(config.candidateBaseURLs.map(\.absoluteString) == [
+            "https://127.0.0.1:49658",
+            "http://127.0.0.1:49659"
+        ])
+    }
+
+    @Test func testParseHttpOnlyDaemonConfig() throws {
+        let json = """
+        {
+          "pid": 1984,
+          "httpsPort": 0,
+          "httpPort": 49490,
+          "lsVersion": "2.42.0",
+          "csrfToken": "a3305ff5-3659-41b0-88a0-254e44a7a6bb",
+          "subclientType": "hub"
+        }
+        """.data(using: .utf8)!
+
+        let config = try JSONDecoder().decode(DaemonConfig.self, from: json)
+        #expect(config.pid == 1984)
+        #expect(config.httpsPort == 0)
+        #expect(config.httpPort == 49490)
+        #expect(config.subclientType == "hub")
+        #expect(config.candidateBaseURLs.map(\.absoluteString) == ["http://127.0.0.1:49490"])
     }
 
     @Test func testParseUserStatusAndModels() throws {

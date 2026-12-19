@@ -62,10 +62,10 @@ public final class QuotaMonitorService: QuotaMonitoring, Sendable {
 
     public func fetchQuotas() async throws -> QuotaDataResult {
         let daemon = try discoveryService.discoverDaemon()
-        
-        guard let statusUrl = URL(string: "https://127.0.0.1:\(daemon.httpsPort)/exa.language_server_pb.LanguageServerService/GetUserStatus"),
-              let summaryUrl = URL(string: "https://127.0.0.1:\(daemon.httpsPort)/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary") else {
-            throw URLError(.badURL)
+        let baseURLs = daemon.candidateBaseURLs
+
+        guard !baseURLs.isEmpty else {
+            throw DaemonDiscoveryError.invalidConfig("Nessuna porta HTTP o HTTPS valida trovata nel file daemon")
         }
 
         func makeRequest(url: URL) -> URLRequest {
@@ -78,41 +78,56 @@ public final class QuotaMonitorService: QuotaMonitoring, Sendable {
             return req
         }
 
-        let statusReq = makeRequest(url: statusUrl)
-        let summaryReq = makeRequest(url: summaryUrl)
+        var lastError: Error = URLError(.cannotConnectToHost)
 
-        // Perform both requests in parallel
-        async let statusTask = session.data(for: statusReq)
-        async let summaryTask = session.data(for: summaryReq)
+        for baseURL in baseURLs {
+            let statusUrl = baseURL.appendingPathComponent("exa.language_server_pb.LanguageServerService/GetUserStatus")
+            let summaryUrl = baseURL.appendingPathComponent("exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary")
 
-        let (statusData, statusResp) = try await statusTask
+            do {
+                let statusReq = makeRequest(url: statusUrl)
+                let summaryReq = makeRequest(url: summaryUrl)
 
-        guard let httpResponse = statusResp as? HTTPURLResponse, httpResponse.statusCode == 200 else {
-            throw URLError(.badServerResponse)
-        }
+                // Perform both requests in parallel against the same base URL
+                async let statusTask = session.data(for: statusReq)
+                async let summaryTask = session.data(for: summaryReq)
 
-        let userStatus = try JSONDecoder().decode(UserStatusResponse.self, from: statusData)
-        let models = userStatus.extractModelQuotas()
-        let planName = userStatus.userStatus.planStatus?.planInfo?.planName ?? "Google AI Pro"
-        let promptCredits = userStatus.userStatus.planStatus?.availablePromptCredits ?? 0
-        let flowCredits = userStatus.userStatus.planStatus?.availableFlowCredits ?? 0
+                let (statusData, statusResp) = try await statusTask
 
-        // Parse summary groups (5h + weekly) if available
-        var quotaGroups: [QuotaGroupItem] = []
-        if let (summaryData, summaryResp) = try? await summaryTask,
-           let httpSummary = summaryResp as? HTTPURLResponse, httpSummary.statusCode == 200 {
-            if let summaryResponse = try? JSONDecoder().decode(UserQuotaSummaryResponse.self, from: summaryData) {
-                quotaGroups = summaryResponse.extractQuotaGroups()
+                guard let httpResponse = statusResp as? HTTPURLResponse, httpResponse.statusCode == 200 else {
+                    lastError = URLError(.badServerResponse)
+                    continue
+                }
+
+                let userStatus = try JSONDecoder().decode(UserStatusResponse.self, from: statusData)
+                let models = userStatus.extractModelQuotas()
+                let planName = userStatus.userStatus.planStatus?.planInfo?.planName ?? "Google AI Pro"
+                let promptCredits = userStatus.userStatus.planStatus?.availablePromptCredits ?? 0
+                let flowCredits = userStatus.userStatus.planStatus?.availableFlowCredits ?? 0
+
+                // Parse summary groups (5h + weekly) if available
+                var quotaGroups: [QuotaGroupItem] = []
+                if let (summaryData, summaryResp) = try? await summaryTask,
+                   let httpSummary = summaryResp as? HTTPURLResponse, httpSummary.statusCode == 200 {
+                    if let summaryResponse = try? JSONDecoder().decode(UserQuotaSummaryResponse.self, from: summaryData) {
+                        quotaGroups = summaryResponse.extractQuotaGroups()
+                    }
+                }
+
+                return QuotaDataResult(
+                    planName: planName,
+                    promptCredits: promptCredits,
+                    flowCredits: flowCredits,
+                    models: models,
+                    quotaGroups: quotaGroups,
+                    fetchedAt: Date()
+                )
+            } catch {
+                lastError = error
+                continue
             }
         }
 
-        return QuotaDataResult(
-            planName: planName,
-            promptCredits: promptCredits,
-            flowCredits: flowCredits,
-            models: models,
-            quotaGroups: quotaGroups,
-            fetchedAt: Date()
-        )
+        throw lastError
     }
 }
